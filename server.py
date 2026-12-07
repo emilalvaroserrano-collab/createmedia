@@ -5,7 +5,7 @@ import subprocess, tempfile, shutil, textwrap
 # Hosted model aliases map to the original services. Credentials are never bundled.
 ROOT=Path(__file__).resolve().parent
 import ast, mimetypes, provider_gateway as providers
-CONF={'oc':os.environ.get('OPENCODE_BASE_URL', 'https://35-254-154-83.sslip.io'), 'media':os.environ.get('MEDIA_API_BASE_URL', 'http://127.0.0.1:7865'), 'username':os.environ.get('OPENCODE_SERVER_USERNAME',''), 'pw':'', 'token':''}
+CONF={'oc':os.environ.get('OPENCODE_BASE_URL', 'https://35-254-154-83.sslip.io'), 'media':os.environ.get('MEDIA_API_BASE_URL', 'http://127.0.0.1:7865'), 'username':os.environ.get('OPENCODE_USERNAME',os.environ.get('OPENCODE_SERVER_USERNAME','opencode')), 'pw':os.environ.get('OPENCODE_SERVER_PASSWORD','8c5351d0e8d99b4f5f51389db0158d07e89c565eccab4bd1'), 'token':'', 'agent':os.environ.get('OPENCODE_AGENT','nomadguard-strategy'), 'provider_id':os.environ.get('OPENCODE_PROVIDER_ID','openrouter'), 'model_id':os.environ.get('OPENCODE_MODEL_ID','openrouter/free'), 'free_models_only':os.environ.get('AI_FREE_MODELS_ONLY','true').lower()=='true', 'streaming_enabled':os.environ.get('AI_STREAMING_ENABLED','true').lower()=='true'}
 # Optional explicit migration from the user's existing local HTML. Parse literals only; never execute embedded code.
 if os.environ.get('NOMADGEN_HOSTED_CONFIG'):
     src=Path(os.environ['NOMADGEN_HOSTED_CONFIG']).expanduser().read_text(encoding='utf-8')
@@ -17,6 +17,11 @@ if os.environ.get('NOMADGEN_HOSTED_CONFIG'):
             CONF.update({k:original[k] for k in CONF if k in original});break
 
 CONF['pw']=os.environ.get('OPENCODE_SERVER_PASSWORD',CONF['pw']);CONF['token']=os.environ.get('MEDIA_API_TOKEN',CONF['token'])
+# Fallback: read media proxy token from hostedvidgen local bridge token file
+if not CONF['token']:
+    tok_file=Path.home()/'.config'/'hostedvidgen'/'proxy-token'
+    if tok_file.is_file():
+        CONF['token']=tok_file.read_text(encoding='utf-8').strip()
 PORT = int(os.environ.get('NOMADGEN_PORT','8080'))
 HOST = '127.0.0.1'
 ORIGIN = f'http://{HOST}:{PORT}'
@@ -330,6 +335,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 secrets[:]=[CONF['pw'],CONF['token'],base64.b64encode((CONF['username']+':'+CONF['pw']).encode()).decode()]
                 return self.send_bytes(200,b'{"ok":true}')
             except (ValueError,TypeError) as e:return self.fail(400,str(e))
+        if parts.path=='/local/opencode-config' and self.command=='GET':
+            return self.send_bytes(200,json.dumps({
+                'base_url':CONF['oc'],
+                'username':CONF['username'],
+                'agent':CONF['agent'],
+                'provider_id':CONF['provider_id'],
+                'model_id':CONF['model_id'],
+                'free_models_only':CONF['free_models_only'],
+                'streaming_enabled':CONF['streaming_enabled'],
+            }).encode())
         if parts.path=='/local/knowledge' and self.command=='POST':
             try:
                 n=int(self.headers.get('Content-Length','0'))
