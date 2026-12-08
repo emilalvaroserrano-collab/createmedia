@@ -5,6 +5,34 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/catalog",
+      "destination": "/api/media?op=catalog"
+    },
+    {
+      "source": "/api/openapi.json",
+      "destination": "/api/media?op=openapi"
+    },
+    {
+      "source": "/api/",
+      "destination": "/api/media?op=ltx"
+    },
+    {
+      "source": "/media/health",
+      "destination": "/api/media?op=health"
+    },
+    {
+      "source": "/media/v1/generations",
+      "destination": "/api/media?op=generations"
+    },
+    {
+      "source": "/media/v1/jobs/:id",
+      "destination": "/api/media?op=jobs&id=:id"
+    },
+    {
+      "source": "/media/v1/results/:id",
+      "destination": "/api/media?op=results&id=:id"
+    },
+    {
       "source": "/studio",
       "destination": "/studio/index.html"
     },

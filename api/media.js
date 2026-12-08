@@ -46,9 +46,19 @@ async function upstream(req, res, url, body) {
 
 export default async function handler(req, res) {
   const url = new URL(req.url || '/', 'http://localhost');
+  const op = url.searchParams.get('op') || '';
   let route = url.searchParams.get('path') || '';
   try { route = decodeURIComponent(route); } catch (_) {}
   route = route.replace(/^\/+/, '');
+  // Vercel rewrites from the pre-patch page's original paths arrive here as ?op=...
+  const id = url.searchParams.get('id') || '';
+  const ops = { catalog: 'api/catalog', health: 'media/health', openapi: 'api/openapi.json', generations: 'media/v1/generations' };
+  if (ops[op]) route = ops[op];
+  else if ((op === 'jobs' || op === 'results') && id) route = 'media/v1/' + op + '/' + id;
+  else if (op === 'ltx') {
+    const original = [...url.searchParams].filter(([k]) => k !== 'op').map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
+    route = 'api/?' + original;
+  }
   const method = (req.method || 'GET').toUpperCase();
 
   if (route === 'api/catalog' && method === 'GET') {
