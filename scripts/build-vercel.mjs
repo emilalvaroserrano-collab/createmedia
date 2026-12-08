@@ -9,6 +9,7 @@ const write=(p,s)=>{const target=path.join(out,p);fs.mkdirSync(path.dirname(targ
 const copy=p=>{const target=path.join(out,p);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(root,p),target)};
 function replace(source,before,after){if(!source.includes(before))throw new Error('Frontend integration changed: '+before.slice(0,90));return source.replace(before,after)}
 fs.rmSync(out,{recursive:true,force:true});fs.mkdirSync(out,{recursive:true});
+copy('modal-hosted/hosted-media-studio-v3.html');
 const manifest=JSON.parse(read('examples/demo-manifest.json'));
 if(!Array.isArray(manifest)||manifest.length!==2)throw new Error('Expected two example commercials');
 copy('examples/demo-manifest.json');

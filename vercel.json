@@ -5,6 +5,10 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/",
+      "destination": "/modal-hosted/hosted-media-studio-v3.html"
+    },
+    {
       "source": "/gallery",
       "destination": "/index.html"
     },
