@@ -52,6 +52,9 @@
   "functions": {
     "api/provider.js": {
       "maxDuration": 300
+    },
+    "api/media.js": {
+      "maxDuration": 60
     }
   }
 }
