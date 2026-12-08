@@ -106,6 +106,196 @@ def firebase_upload(data,name,content_type='application/octet-stream',metadata=N
     download=f'https://firebasestorage.googleapis.com/v0/b/{urllib.parse.quote(FIREBASE_BUCKET,safe="")}/o/{object_path}?alt=media&token={token}'
     return {'bucket':FIREBASE_BUCKET,'name':name,'gs':'gs://'+FIREBASE_BUCKET+'/'+name,'url':download,'contentType':content_type or 'application/octet-stream','size':len(data)}
 
+# --- Modal hosted-media adapter (modal-hosted/hosted-media-studio-v3.html) ---
+# Translates the studio's local /media JSON job API to the Modal multi-model gateway
+# (eburon-media/api: MiniMax H3 Turbo, Wan 2.2, FLUX.2 Klein) and the legacy LTX web
+# endpoint, so those models appear alongside the local 127.0.0.1:7865 MLX models.
+# Studio-facing job ids are img_/vid_job_<gateway job id>; LTX jobs complete in a
+# background thread and keep their bytes in process memory (lost on restart, like
+# provider_gateway cloud jobs). The silent pipeline discards H3 native audio.
+import threading, math
+from urllib.parse import urlsplit
+MODAL_LTX_URL=os.environ.get('NOMADGEN_MODAL_LTX_URL','https://emilalvaroserrano--hostedvidgen-inference-web.us-east.modal.run').rstrip('/')
+MODAL_MODEL_IDS={'modal-flux','modal-wan','modal-h3','modal-ltx'}
+MODAL_RATIOS={'9:16':(9,16),'16:9':(16,9),'1:1':(1,1),'4:5':(4,5),'3:4':(3,4),'4:3':(4,3),'3:2':(3,2),'2:3':(2,3),'21:9':(21,9),'2:1':(2,1),'5:4':(5,4),'9:21':(9,21)}
+_modal_gateway={'url':'','checked':0.0,'models':None}
+_modal_ltx={'ok':False,'checked':0.0}
+MODAL_JOBS={}; MODAL_ASSETS={}
+class ModalError(Exception):
+    def __init__(self,status,msg): self.status=status; super().__init__(msg)
+def modal_token():
+    env=os.environ.get('MEDIA_API_TOKEN','').strip()
+    if env:return env
+    try:
+        tok=(Path.home()/'.config'/'hostedvidgen'/'proxy-token').read_text().strip()
+        if tok:return tok
+    except OSError:pass
+    return CONF['token']
+def modal_gateway_url():
+    env=os.environ.get('NOMADGEN_MODAL_MEDIA_URL','').strip().rstrip('/')
+    if env:return env
+    if _modal_gateway['url']:return _modal_gateway['url']
+    now=time.time()
+    if now-_modal_gateway['checked']<60:return ''
+    _modal_gateway['checked']=now; url=''
+    cache=Path.home()/'.config'/'hostedvidgen'/'media-api-url'
+    try:
+        cand=cache.read_text().strip()
+        u=urlsplit(cand)
+        if u.scheme=='https' and (u.hostname or '').endswith('.modal.run'):url=cand.rstrip('/')
+    except OSError:pass
+    if not url:
+        snippet="import modal;print(modal.Function.from_name('eburon-media','api',environment_name='main').get_web_url())"
+        seen=set()
+        for py in [os.environ.get('NOMADGEN_MODAL_PYTHON',''),str(Path.home()/'.venv'/'bin'/'python3'),shutil.which('python3') or '']:
+            if not py or py in seen or not os.access(py,os.X_OK):continue
+            seen.add(py)
+            try:r=subprocess.run([py,'-c',snippet],capture_output=True,text=True,timeout=25)
+            except (OSError,subprocess.TimeoutExpired):continue
+            lines=[x.strip() for x in r.stdout.splitlines() if x.strip()]
+            if r.returncode==0 and lines:
+                cand=lines[-1].rstrip('/'); u=urlsplit(cand)
+                if u.scheme=='https' and (u.hostname or '').endswith('.modal.run'):url=cand;break
+    if url:
+        _modal_gateway['url']=url
+        try:cache.parent.mkdir(parents=True,exist_ok=True);cache.write_text(url+'\n')
+        except OSError:pass
+    return url
+def modal_upstream(method,path,body=None,ctype=None,base=None,timeout=240):
+    base=(base if base is not None else modal_gateway_url()).rstrip('/')
+    if not base:raise ModalError(503,'Modal media gateway is not deployed/discoverable. Deploy it via modal-hosted/hosted-media-studio-v3.html (--deploy) or set NOMADGEN_MODAL_MEDIA_URL.')
+    headers={'Authorization':'Bearer '+modal_token(),'Accept':'*/*','Accept-Encoding':'identity'}
+    if ctype:headers['Content-Type']=ctype
+    req=urllib.request.Request(base+path,data=body,headers=headers,method=method)
+    try:
+        with opener.open(req,timeout=timeout) as resp:return resp.status,resp.read(256*1024*1024+1),resp.headers.get('Content-Type','application/octet-stream')
+    except urllib.error.HTTPError as e:
+        try:raw=e.read(1024*1024)
+        except Exception:raw=b''
+        return e.code,raw,e.headers.get('Content-Type','application/json') if e.headers else 'application/json'
+def modal_error_text(status,body):
+    text=body.decode('utf-8','replace')[:600] if isinstance(body,(bytes,bytearray)) else str(body)
+    try:
+        d=json.loads(text);text=str(d.get('detail') or d.get('error') or text)
+    except Exception:pass
+    return f'Modal media HTTP {status}: {text[:400]}'
+def modal_gateway_models():
+    if _modal_gateway['models'] is not None:return _modal_gateway['models']
+    out=[]
+    try:
+        status,body,_=modal_upstream('GET','/health',timeout=30)
+        if status==200:
+            for m in json.loads(body).get('models',[]):
+                mid=m.get('id')
+                if mid=='flux':out.append({'id':'modal-flux','type':'image','name':'FLUX.2 Klein 4B · Modal','engine':'modal','available':True,'capabilities':['text-to-image'],'modal':True})
+                elif mid=='h3':out.append({'id':'modal-h3','type':'video','name':'MiniMax H3 Turbo · Modal','engine':'modal','available':True,'capabilities':['image-to-video','text-to-video','native-audio (discarded by silent pipeline)'],'modal':True})
+                elif mid=='wan':out.append({'id':'modal-wan','type':'video','name':'Wan 2.2 TI2V 5B · Modal','engine':'modal','available':True,'capabilities':['image-to-video','text-to-video'],'modal':True})
+    except Exception:pass
+    if out:_modal_gateway['models']=out
+    return out
+def modal_ltx_available():
+    if _modal_ltx['ok']:return True
+    now=time.time()
+    if now-_modal_ltx['checked']<60:return False
+    _modal_ltx['checked']=now
+    try:
+        status,body,_=modal_upstream('GET','/openapi.json',base=MODAL_LTX_URL,timeout=30)
+        if status==200 and b'/' in body:_modal_ltx['ok']=True
+    except ModalError:pass
+    return _modal_ltx['ok']
+def modal_catalog_entries():
+    entries=list(modal_gateway_models())
+    if modal_ltx_available():entries.append({'id':'modal-ltx','type':'video','name':'LTX Video · Modal (legacy I2V)','engine':'modal','available':True,'capabilities':['image-to-video'],'modal':True})
+    return entries
+def modal_aspect(width,height):
+    try:w=max(1,int(width));h=max(1,int(height))
+    except Exception:w,h=9,16
+    g=math.gcd(w,h);ratio=f'{w//g}:{h//g}'
+    if ratio in MODAL_RATIOS:return ratio
+    target=w/h
+    return min(MODAL_RATIOS,key=lambda k:abs(math.log((MODAL_RATIOS[k][0]/MODAL_RATIOS[k][1])/target)))
+def modal_clamp(value,lo,hi,default):
+    try:v=int(value)
+    except Exception:v=default
+    return max(lo,min(hi,v))
+def modal_multipart(fields,file_part=None):
+    boundary='----NomadGenModal'+uuid.uuid4().hex; out=bytearray()
+    for k,v in fields.items():out+=f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    if file_part:
+        name,filename,ctype,data=file_part
+        out+=f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\nContent-Type: {ctype}\r\n\r\n'.encode()+data+b'\r\n'
+    out+=f'--{boundary}--\r\n'.encode()
+    return bytes(out),'multipart/form-data; boundary='+boundary
+def modal_mime(data):
+    if data[:3]==b'\xff\xd8\xff':return 'image/jpeg'
+    if data[:4]==b'RIFF' and data[8:12]==b'WEBP':return 'image/webp'
+    return 'image/png'
+def modal_reference_bytes(body):
+    for k in ('reference_asset_id','reference_image_asset_id','image_id','asset_id','reference_image_id','init_image_asset_id'):
+        v=body.get(k)
+        if isinstance(v,str) and v:
+            if v in MODAL_ASSETS:return MODAL_ASSETS[v]
+            raise ModalError(400,f'Reference asset {v} is not stored on this bridge (server restart clears uploads; re-upload by resuming).')
+    for k in ('reference_image_base64','image_base64','reference_image_url','image_url'):
+        v=body.get(k)
+        if isinstance(v,str) and v:
+            if v.startswith('data:'):
+                try:return base64.b64decode(v.split(',',1)[1],validate=True)
+                except Exception:raise ModalError(400,'Invalid base64 reference image')
+            if v.startswith(('http://','https://')):raise ModalError(400,'Remote reference URLs are not fetched by the Modal adapter; use an uploaded asset.')
+            try:return base64.b64decode(v,validate=True)
+            except Exception:raise ModalError(400,'Invalid base64 reference image')
+    return None
+def crop_video_bytes(data,ratio):
+    ffmpeg=binary_tool('ffmpeg')
+    if not ffmpeg:return None
+    a,b=map(int,ratio.split(':'))
+    with tempfile.TemporaryDirectory(prefix='nomad-modal-') as tmp:
+        src=Path(tmp)/'source.mp4';dst=Path(tmp)/'output.mp4';src.write_bytes(data)
+        vf=f"crop=w='2*{a}*floor(min(iw/{a},ih/{b})/2)':h='2*{b}*floor(min(iw/{a},ih/{b})/2)':x='(iw-ow)/2':y='(ih-oh)/2',setsar=1"
+        run_tool([ffmpeg,'-nostdin','-v','error','-y','-i',str(src),'-map','0:v:0','-map','0:a?','-vf',vf,'-c:v','libx264','-crf','18','-preset','fast','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',str(dst)],timeout=180)
+        return dst.read_bytes()
+def modal_submit(kind,model,body,ref_bytes):
+    width=body.get('width') or 576; height=body.get('height') or 1024
+    ratio=modal_aspect(width,height)
+    if model=='modal-flux':
+        fields={'model':'flux','mode':'t2i','prompt':str(body.get('prompt') or ''),'negative_prompt':'','aspect_ratio':ratio,'resolution':'1024','duration':'5','steps':'4'}
+    elif model=='modal-wan':
+        fields={'model':'wan','mode':'i2v' if ref_bytes else 't2v','prompt':str(body.get('prompt') or ''),'negative_prompt':'','aspect_ratio':ratio,'resolution':'720p' if max(int(width or 0),int(height or 0))>480 else '480p','duration':str(modal_clamp(body.get('duration_seconds',body.get('duration')),1,5,5)),'steps':str(modal_clamp(body.get('steps'),1,60,50))}
+    elif model=='modal-h3':
+        fields={'model':'h3','mode':'i2v' if ref_bytes else 't2v','prompt':str(body.get('prompt') or ''),'negative_prompt':'','aspect_ratio':ratio,'resolution':'full' if int(height or 0)>=1000 else 'fast','duration':str(modal_clamp(body.get('duration_seconds',body.get('duration')),5,14,5)),'steps':str(modal_clamp(body.get('steps'),4,12,6))}
+    else:raise ModalError(400,f'Unsupported Modal model {model}')
+    if isinstance(body.get('seed'),int):fields['seed']=str(body['seed'])
+    file_part=('image_bytes','reference.png',modal_mime(ref_bytes),ref_bytes) if ref_bytes else None
+    payload,ctype=modal_multipart(fields,file_part)
+    status,resp,_=modal_upstream('POST','/v1/generations',payload,ctype,timeout=120)
+    if status not in (200,201,202):raise ModalError(status if 400<=status<500 else 502,modal_error_text(status,resp))
+    try:job_id=json.loads(resp)['job_id']
+    except Exception:raise ModalError(502,'Modal gateway did not return a job_id')
+    if not re.fullmatch(r'[a-f0-9]{32}',str(job_id)):raise ModalError(502,'Modal gateway returned an invalid job_id')
+    return ('img_job_' if kind=='images' else 'vid_job_')+job_id,job_id
+def modal_ltx_submit(model,body,ref_bytes,ratio):
+    studio_id='vid_job_'+uuid.uuid4().hex
+    record={'id':studio_id,'kind':'videos','model':model,'status':'RUNNING','modal_id':None}
+    MODAL_JOBS[studio_id]=record
+    def work():
+        try:
+            duration=modal_clamp(body.get('duration_seconds',body.get('duration')),1,10,5)
+            frames=8*math.floor(((duration*24-1)/8)+0.5)+1
+            query=urllib.parse.urlencode({'prompt':str(body.get('prompt') or ''),'negative_prompt':'','num_frames':str(frames),'num_inference_steps':str(modal_clamp(body.get('steps'),1,60,30)),'local_ratio':ratio})
+            payload,ctype=modal_multipart({},('image_bytes','input.png',modal_mime(ref_bytes),ref_bytes))
+            status,resp,_=modal_upstream('POST','/?'+query,payload,ctype,base=MODAL_LTX_URL,timeout=620)
+            if status!=200 or resp[4:8]!=b'ftyp':raise ModalError(status if 400<=status<500 else 502,modal_error_text(status,resp))
+            try:cropped=crop_video_bytes(resp,ratio)
+            except Exception:cropped=None
+            record.update(status='COMPLETED',data=cropped or resp,mime='video/mp4')
+        except Exception as exc:record.update(status='FAILED',error=scrub(str(exc))[:500])
+    threading.Thread(target=work,daemon=True).start()
+    return studio_id,None
+def is_modal_job(job_id):
+    if job_id in MODAL_JOBS:return True
+    return bool(re.fullmatch(r'(img|vid)_job_[a-f0-9]{32}',job_id or ''))
+
 def inspect_video(path,ffmpeg,ffprobe,include_frame=True):
     data=json.loads(run_tool([ffprobe,'-v','error','-select_streams','v:0','-show_entries','stream=width,height,duration:format=duration','-of','json',str(path)]))
     stream=data['streams'][0];duration=float(stream.get('duration') or data['format']['duration'])
@@ -245,6 +435,124 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:self.wfile.write(data)
         except (BrokenPipeError,ConnectionResetError):pass
     def fail(self,status,msg):self.send_bytes(status,json.dumps({'error':scrub(str(msg))}).encode())
+    def local_media_request(self,path,body=None,ctype=None,method=None,timeout=240):
+        headers={'Authorization':'Bearer '+CONF['token'],'Accept':'*/*','Accept-Encoding':'identity'}
+        if ctype:headers['Content-Type']=ctype
+        req=urllib.request.Request(CONF['media'].rstrip('/')+path,data=body,headers=headers,method=method or ('POST' if body is not None else 'GET'))
+        try:
+            with opener.open(req,timeout=timeout) as resp:return resp.status,resp.read(),resp.headers.get('Content-Type','application/octet-stream')
+        except urllib.error.HTTPError as e:
+            msg=e.read(8192).decode('utf-8','replace');self.fail(e.code if e.code>=400 else 502,f'Upstream {e.code}: {msg}');return None
+        except (urllib.error.URLError,OSError,ValueError) as e:
+            self.fail(502,f'media upstream connection failed: {e}');return None
+    def modal_models_route(self):
+        local=[];err=''
+        result=self.local_media_request('/v1/models',timeout=30)
+        if result:
+            try:
+                data=json.loads(result[1])
+                if isinstance(data,list):local=data
+                elif isinstance(data,dict) and isinstance(data.get('models'),list):local=data['models']
+            except Exception:err='Local media model catalog was not valid JSON'
+        known={m.get('id') for m in local if isinstance(m,dict)}
+        merged=local+[e for e in modal_catalog_entries() if e['id'] not in known]
+        if not merged:return self.fail(502,err or 'No local or Modal media models available')
+        return self.send_bytes(200,json.dumps(merged).encode())
+    def modal_upload_route(self,parts):
+        try:n=int(self.headers.get('Content-Length','0'))
+        except ValueError:n=-1
+        if not 0<n<=100*1024*1024:return self.fail(413,'Invalid upload size')
+        body=self.rfile.read(n);ctype=self.headers.get('Content-Type','')
+        file_bytes=None
+        m=re.search(r'boundary=(?:"([^"]+)"|([^;]+))',ctype)
+        if m:
+            boundary=(m.group(1) or m.group(2)).strip()
+            for part in body.split(('--'+boundary).encode()):
+                if b'\r\n\r\n' not in part:continue
+                head,data=part.split(b'\r\n\r\n',1)
+                if b'name="file"' in head or b'filename=' in head:
+                    file_bytes=data[:-2] if data.endswith(b'\r\n') else data;break
+        result=self.local_media_request('/v1/uploads',body,ctype,'POST')
+        if not result:return
+        status,resp,rct=result
+        if file_bytes and len(file_bytes)<=32*1024*1024:
+            try:
+                d=json.loads(resp);asset_id=d.get('asset_id') or d.get('id') or (d.get('data') or {}).get('asset_id') or (d.get('data') or {}).get('id')
+                if asset_id:MODAL_ASSETS[str(asset_id)]=file_bytes
+            except Exception:pass
+        return self.send_bytes(status,resp,rct)
+    def modal_generation_route(self,parts):
+        try:n=int(self.headers.get('Content-Length','0'))
+        except ValueError:n=-1
+        if not 0<n<=32*1024*1024:return self.fail(413,'Invalid generation request size')
+        body=self.rfile.read(n)
+        try:d=json.loads(body)
+        except Exception:return self.fail(400,'Invalid JSON generation request')
+        if not isinstance(d,dict):return self.fail(400,'Invalid generation request')
+        model=d.get('model')
+        if model not in MODAL_MODEL_IDS:
+            result=self.local_media_request(parts.path[len('/media'):],body,'application/json','POST')
+            if result:return self.send_bytes(result[0],result[1],result[2])
+            return
+        kind='images' if parts.path=='/media/v1/images/generations' else 'videos'
+        if (kind=='images')!=(model=='modal-flux'):return self.fail(400,f'Model {model} does not match {kind} generation')
+        try:
+            ref_bytes=modal_reference_bytes(d) if kind=='videos' else None
+            if model=='modal-ltx':
+                if not ref_bytes:raise ModalError(400,'modal-ltx requires a reference image (image-to-video only)')
+                studio_id,modal_id=modal_ltx_submit(model,d,ref_bytes,modal_aspect(d.get('width') or 576,d.get('height') or 1024))
+            else:
+                studio_id,modal_id=modal_submit(kind,model,d,ref_bytes)
+                MODAL_JOBS[studio_id]={'id':studio_id,'kind':kind,'model':model,'status':'QUEUED','modal_id':modal_id}
+        except ModalError as e:return self.fail(e.status,str(e))
+        except Exception as e:return self.fail(502,scrub(str(e)))
+        return self.send_bytes(200,json.dumps({'id':studio_id,'job_id':modal_id,'type':'image' if kind=='images' else 'video','status':'QUEUED','model':model}).encode())
+    def modal_poll_route(self,kind,job_id):
+        record=MODAL_JOBS.get(job_id)
+        if record and not record.get('modal_id'):
+            out={'id':job_id,'type':'image' if kind=='images' else record.get('kind','videos'),'model':record.get('model'),'status':record.get('status','RUNNING')}
+            if record.get('status')=='FAILED':out['error']=record.get('error','Modal LTX job failed')
+            return self.send_bytes(200,json.dumps(out).encode())
+        modal_id=job_id.split('_job_',1)[1] if '_job_' in job_id else job_id
+        try:status,resp,_=modal_upstream('GET','/v1/jobs/'+modal_id,timeout=60)
+        except ModalError as e:return self.fail(e.status,str(e))
+        except Exception as e:return self.fail(502,scrub(str(e)))
+        if status==404:return self.send_bytes(200,json.dumps({'id':job_id,'type':kind,'model':(record or {}).get('model'),'status':'FAILED','error':'Unknown Modal job (gateway job registry has no such id)'}).encode())
+        if status!=200:return self.fail(502,modal_error_text(status,resp))
+        try:d=json.loads(resp)
+        except Exception:return self.fail(502,'Modal gateway returned invalid job status')
+        upstream=str(d.get('status') or '').lower()
+        mapped={'succeeded':'COMPLETED','completed':'COMPLETED','failed':'FAILED','running':'RUNNING','queued':'QUEUED','submitted':'QUEUED'}.get(upstream,'RUNNING')
+        out={'id':job_id,'type':d.get('media') or kind,'model':(record or {}).get('model') or d.get('model'),'status':mapped}
+        for k in ('width','height','seed'):
+            if d.get(k) is not None:out[k]=d[k]
+        if mapped=='FAILED':out['error']=scrub(str(d.get('detail') or d.get('error') or 'Modal job failed'))[:500]
+        if record:record['status']=mapped
+        return self.send_bytes(200,json.dumps(out).encode())
+    def modal_download_route(self,kind,job_id):
+        record=MODAL_JOBS.get(job_id)
+        if record and not record.get('modal_id'):
+            if record.get('status')!='COMPLETED' or not record.get('data'):return self.fail(409,'Modal LTX result is not ready')
+            return self.send_bytes(200,record['data'],record.get('mime','video/mp4'))
+        modal_id=job_id.split('_job_',1)[1] if '_job_' in job_id else job_id
+        try:status,resp,ctype=modal_upstream('GET','/v1/results/'+modal_id,timeout=300)
+        except ModalError as e:return self.fail(e.status,str(e))
+        except Exception as e:return self.fail(502,scrub(str(e)))
+        if status!=200:return self.fail(502 if status>=500 else status,modal_error_text(status,resp))
+        if len(resp)>256*1024*1024:return self.fail(502,'Modal result exceeds size limit')
+        return self.send_bytes(200,resp,ctype or ('image/png' if kind=='images' else 'video/mp4'))
+    def modal_media_route(self,parts):
+        path=parts.path
+        if path=='/media/v1/models' and self.command=='GET':self.modal_models_route();return True
+        if path=='/media/v1/uploads' and self.command=='POST':self.modal_upload_route(parts);return True
+        if path in ('/media/v1/images/generations','/media/v1/videos/generations') and self.command=='POST':self.modal_generation_route(parts);return True
+        m=re.fullmatch(r'/media/v1/(images|videos)/([A-Za-z0-9_\-]+)(/(download|events))?',path)
+        if m and self.command=='GET' and is_modal_job(m.group(2)):
+            if m.group(4)=='download':self.modal_download_route(m.group(1),m.group(2))
+            elif m.group(4)=='events':self.fail(404,'No event stream for Modal media jobs; polling is used')
+            else:self.modal_poll_route(m.group(1),m.group(2))
+            return True
+        return False
     def do_GET(self):self.route()
     def do_POST(self):self.route()
     def do_PUT(self):self.route()
@@ -465,6 +773,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if result.returncode:return self.fail(500,'FFmpeg: '+result.stderr.decode('utf-8','replace')[-2000:])
                     return self.send_bytes(200,output.read_bytes(),'video/mp4')
             except (KeyError,ValueError,OSError,subprocess.TimeoutExpired) as e:return self.fail(500,'Normalization failed: '+str(e))
+        if self.modal_media_route(parts):return
         group,sep,path=self.path[1:].partition('/')
         if not sep or group not in ('oc','media'):return self.fail(404,'Unknown route')
         path='/'+path
