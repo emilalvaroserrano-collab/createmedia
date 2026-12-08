@@ -5,20 +5,20 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/",
-      "destination": "/modal-hosted/hosted-media-studio-v3.html"
+      "source": "/studio",
+      "destination": "/studio/index.html"
     },
     {
       "source": "/gallery",
-      "destination": "/index.html"
+      "destination": "/studio/index.html"
     },
     {
       "source": "/studio/demo",
-      "destination": "/index.html"
+      "destination": "/studio/index.html"
     },
     {
       "source": "/settings",
-      "destination": "/index.html"
+      "destination": "/studio/index.html"
     },
     {
       "source": "/firebase/status",

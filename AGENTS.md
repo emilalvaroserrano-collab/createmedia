@@ -59,6 +59,11 @@ default for development) and a Vercel BYOK static build (`scripts/build-vercel.m
   `studio.js`, not by rewriting the inline pipeline. `cloud.js` (Vercel build only, loaded after
   `studio.js`) reassigns `bridge`/`connect`/`preflight`/`localMedia`/`composeLocal`/`loadKnowledge`/
   `firebasePersist` etc. and captures the originals at load — don't reorder these scripts.
+- Vercel root entry point is `modal-hosted/hosted-media-studio-v3.html` (copied to `dist/index.html`);
+  it is a static UI — generation still needs the local embedded bridge. The original seven-agent
+  studio is built to `dist/studio/index.html`, served at `/studio` with `/gallery`, `/settings` and
+  `/studio/demo` rewrites. Vercel's static `index.html` wins over a root rewrite, so don't replace
+  the root file with a `vercel.json` rewrite again.
 - `scripts/build-vercel.mjs` does exact-string replacements in `index.html`/`studio.js` and extracts
   `FIREBASE_CONFIG` from `server.py` by regex; it throws if an anchor string changes. If you rename
   a patched snippet or the Firebase-config block format, the build fails loudly by design. It also

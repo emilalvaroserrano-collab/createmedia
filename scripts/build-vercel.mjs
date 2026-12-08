@@ -10,6 +10,7 @@ const copy=p=>{const target=path.join(out,p);fs.mkdirSync(path.dirname(target),{
 function replace(source,before,after){if(!source.includes(before))throw new Error('Frontend integration changed: '+before.slice(0,90));return source.replace(before,after)}
 fs.rmSync(out,{recursive:true,force:true});fs.mkdirSync(out,{recursive:true});
 copy('modal-hosted/hosted-media-studio-v3.html');
+write('index.html',read('modal-hosted/hosted-media-studio-v3.html'));
 const manifest=JSON.parse(read('examples/demo-manifest.json'));
 if(!Array.isArray(manifest)||manifest.length!==2)throw new Error('Expected two example commercials');
 copy('examples/demo-manifest.json');
@@ -33,7 +34,7 @@ html=replace(html,'<button id="openSettings"','<a href="/gallery" style="color:v
 html=replace(html,'Connecting…</small></div><div class="models-layout">','Connect your own provider keys</small></div><p class="example-banner">Completed examples require no keys. To generate new ads, connect your own API keys in Settings, choose text, image and video models, and run the creative pipeline.</p><div class="models-layout">');
 html=replace(html,'<script src="/studio.js"></script>','<script src="/studio.js"></script><script src="/cloud.js"></script>');
 html=replace(html,'Keys remain on the local server for this session; the browser stores only model preferences.','Keys remain in this browser tab for the session and are transmitted per request. Only model preferences persist across reloads.');
-write('index.html',html);
+write('studio/index.html',html);
 copy('cloud.js');
 for(const [pkg,target] of [['ffmpeg','ffmpeg'],['core','core']]){
  const dir=path.join(root,'node_modules','@ffmpeg',pkg,'dist','umd');
